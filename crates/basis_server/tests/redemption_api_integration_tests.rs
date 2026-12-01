@@ -1661,7 +1661,7 @@ mod redemption_api_tests {
         // Both parties sign the domain-separated exchange message binding the
         // current totals as pre-totals (N10); the issuer signs both edges' new
         // note messages.
-        let ts = now_ms();
+        let ts = basis_store::exchange_timestamp(now_ms());
         let erg = basis_store::DenomKey::Erg;
         let tok = basis_store::DenomKey::Token(hex::decode(token_id).unwrap().try_into().unwrap());
 
@@ -1833,7 +1833,7 @@ mod redemption_api_tests {
         // satisfy the token edge (finding #4 semantics, #8 wiring).
         add_tracker_reserve(&state, &issuer_hex, 10_000_000_000).await;
 
-        let ts = now_ms();
+        let ts = basis_store::exchange_timestamp(now_ms());
         let erg = basis_store::DenomKey::Erg;
         let request = exchange_request(
             &issuer_secret,
@@ -1944,7 +1944,7 @@ mod redemption_api_tests {
         // phase 2 observes its box on-chain before applying the staged increase.
         add_tracker_reserve(&state, &issuer_hex, 500_000_000).await;
 
-        let ts = now_ms();
+        let ts = basis_store::exchange_timestamp(now_ms());
         let erg = basis_store::DenomKey::Erg;
         let request = exchange_request(
             &issuer_secret,
@@ -1970,6 +1970,156 @@ mod redemption_api_tests {
         let data = body.data.as_ref().expect("response data");
         assert_eq!(data.to_new_total, 140);
         assert_eq!(data.to_edge_status, "pending");
+    }
+
+    /// The pair's total in `denomination`, if the edge exists.
+    async fn edge_total(
+        state: &AppState,
+        issuer_pubkey: [u8; 33],
+        recipient_pubkey: [u8; 33],
+        denomination: basis_store::DenomKey,
+    ) -> Option<u64> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        state
+            .tx
+            .send(TrackerCommand::GetNoteByIssuerAndRecipient {
+                issuer_pubkey,
+                recipient_pubkey,
+                denomination,
+                response_tx: tx,
+            })
+            .await
+            .unwrap();
+        rx.await.unwrap().unwrap().map(|note| note.amount_collected)
+    }
+
+    /// The issuer's to-edge signature in POST /notes/exchange is a standard
+    /// note message (it becomes the stored to-edge note's signature). POST
+    /// /notes must refuse it: it would apply the to-edge increase before the
+    /// from-edge decrease is committed (issue #17). Exchanges use timestamps
+    /// ending in 995 ms, which POST /notes refuses.
+    #[tokio::test]
+    async fn post_notes_refuses_the_to_edge_note_of_a_staged_exchange() {
+        let token_id = "a55b8735ed1a99e46c2c89f8994aacdf4b1109bdcf682f1e5b34479c6e392669";
+        let mut state = create_mock_app_state().await;
+        let mut config = (*state.config).clone();
+        config.ergo.reserve_tokens.insert(
+            token_id.to_string(),
+            basis_server::config::ReserveTokenConfig {
+                symbol: "USE".to_string(),
+                decimals: 3,
+                min_collateralization_ratio: None,
+            },
+        );
+        // The notes are bound to this tracker's NFT id, which POST /notes checks.
+        let nft_hex = config
+            .ergo
+            .tracker_nft_id
+            .clone()
+            .expect("the mock tracker has an NFT id");
+        state.config = std::sync::Arc::new(config);
+        let nft: [u8; 32] = hex::decode(&nft_hex).unwrap().try_into().unwrap();
+
+        let (issuer_secret, issuer_pubkey) = generate_keypair();
+        let (recipient_secret, recipient_pubkey) = generate_keypair();
+        let issuer_hex = hex::encode(issuer_pubkey);
+        let erg = basis_store::DenomKey::Erg;
+        let tok = basis_store::DenomKey::Token(hex::decode(token_id).unwrap().try_into().unwrap());
+        for (denom, amount, ts) in [(erg, 100u64, 1000u64), (tok, 50, 1001)] {
+            let note = basis_store::IouNote::create_and_sign(
+                recipient_pubkey,
+                amount,
+                ts,
+                &issuer_secret,
+                &nft,
+                denom,
+            )
+            .unwrap();
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            state
+                .tx
+                .send(TrackerCommand::AddNote {
+                    issuer_pubkey,
+                    note,
+                    response_tx: tx,
+                })
+                .await
+                .unwrap();
+            rx.await.unwrap().unwrap();
+        }
+        add_tracker_reserve(&state, &issuer_hex, 500_000_000).await;
+
+        // Exchange 30 ERG -> 90 USE: from-edge 100 -> 70, to-edge 50 -> 140.
+        let exchange_at = |ts: u64| {
+            exchange_request(
+                &issuer_secret,
+                &issuer_pubkey,
+                &recipient_secret,
+                &recipient_pubkey,
+                &erg,
+                100,
+                70,
+                &tok,
+                50,
+                140,
+                ts,
+                &nft,
+            )
+        };
+        let slot = basis_store::exchange_timestamp(now_ms());
+
+        // A validly signed exchange whose timestamp does not end in 995 ms is refused.
+        let (status, body) = basis_server::api::exchange_notes(
+            axum::extract::State(state.clone()),
+            axum::extract::Json(exchange_at(slot - basis_store::EXCHANGE_TS_MS)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(
+            body.error.as_deref().unwrap_or("").contains("995 ms"),
+            "{:?}",
+            body.error
+        );
+
+        // At `slot` the exchange is staged: the USE increase waits for phase 2.
+        let request = exchange_at(slot);
+        let issuer_to_signature = request.issuer_to_signature.clone();
+        let (status, body) = basis_server::api::exchange_notes(
+            axum::extract::State(state.clone()),
+            axum::extract::Json(request),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "exchange failed: {:?}", body.error);
+        assert_eq!(body.data.as_ref().unwrap().to_edge_status, "pending");
+        assert_eq!(
+            edge_total(&state, issuer_pubkey, recipient_pubkey, tok).await,
+            Some(50)
+        );
+
+        // The creditor submits the issuer's to-edge signature as an ordinary note.
+        let (status, body) = basis_server::api::create_note(
+            axum::extract::State(state.clone()),
+            axum::extract::Json(basis_server::models::CreateNoteRequest {
+                recipient_pubkey: hex::encode(recipient_pubkey),
+                amount: 140,
+                timestamp: slot,
+                signature: issuer_to_signature,
+                issuer_pubkey: issuer_hex,
+                tracker_nft_id: nft_hex,
+                denomination: format!("token:{}", token_id),
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(
+            body.error.as_deref().unwrap_or("").contains("995 ms"),
+            "{:?}",
+            body.error
+        );
+        assert_eq!(
+            edge_total(&state, issuer_pubkey, recipient_pubkey, tok).await,
+            Some(50)
+        );
     }
 
     // ============================================================================

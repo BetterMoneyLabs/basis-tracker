@@ -43,7 +43,9 @@ edges' debt keys, pre- and post-totals `‖ timestamp ‖ trackerNftId`, 168 byt
 reconstructed by the tracker with the current totals as pre-totals and valid for
 one hour; the issuer additionally signs each edge's standard note message at its
 new total (timestamp monotonicity, contract range, below-redeemed floor, and the
-acceptance policy against pre-mutation state all still apply). Then:
+acceptance policy against pre-mutation state all still apply). The timestamp
+must end in 995 ms (see "The staged to-edge note is never an ordinary note").
+Then:
 
 1. The **from-edge decrease is applied immediately** (AVL update + note store
    + confirmation recompute). It will be committed by the next tracker box
@@ -123,6 +125,33 @@ note paid (the pre-exchange state), never old-total **plus** the increase.
 If the creditor did not redeem, the reserve is intact and the exchange
 completes normally.
 
+### The staged to-edge note is never an ordinary note
+
+The issuer's signature over the to-edge's new total (`issuer_to_signature`)
+is a standard 80-byte note message, the one `POST /notes` verifies: it has to
+be, because it becomes the stored to-edge note's signature, which redemption
+needs (context var #2). The N10 domain separation covers only the two
+consent signatures. If `POST /notes` accepted `issuer_to_signature` as an
+ordinary note, the to-edge increase would apply before the exchange is
+submitted, while it is staged, or after phase 2 cancelled it, and the attack
+above would be open again. N10's protocol flow (the issuer signs and submits
+last) keeps the signature from the creditor only by convention: an issuer
+that signs first, a relay that submits for the issuer, or a request the
+tracker refuses all leave it in other hands.
+
+So the two are told apart by the timestamp's residue (`timestamp % 1000`): an
+exchange's timestamp must end in 995 ms (`EXCHANGE_TS_MS`; `POST
+/notes/exchange` refuses any other residue with 400), and an ordinary note's
+must not (`add_note` and `update_note` refuse it with
+`NoteError::ReservedTimestamp`, a 400 from `POST /notes`). The staged note
+can then be applied only by phase 2, whoever holds it.
+
+Clients pick an exchange timestamp with `basis_store::exchange_timestamp(now)`
+(the latest one at or before `now` that ends in 995 ms; if an edge's current
+note is newer, the next one is a second later) and an ordinary note's with
+`basis_store::ordinary_note_timestamp(now)` (`now`, or `now - 1` when `now`
+ends in 995 ms).
+
 ### Residual risk (documented, not fixable off-chain)
 
 A creditor who pre-built an old-total redemption can still redeem it during
@@ -143,6 +172,9 @@ would over-redeem and trip the phase-2 cancellation.
 
 - `POST /notes/exchange` response gains `to_edge_status: "pending"`; the
   to-edge note only appears (and only becomes redeemable) after phase 2.
+- `POST /notes/exchange` requires a timestamp ending in 995 ms, and `POST
+  /notes` refuses one (see "The staged to-edge note is never an ordinary
+  note").
 - New `GET /exchanges/pending?issuer_pubkey=&recipient_pubkey=` lists staged
   and cancelled exchanges so the creditor can observe progress or cancellation
   reasons. Applied records are removed (the to-edge note's existence is the

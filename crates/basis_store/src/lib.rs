@@ -369,6 +369,42 @@ pub struct KeyStatus {
     pub last_updated: u64,
 }
 
+/// Timestamp residue (`timestamp % 1000`, in milliseconds) reserved for
+/// cross-denomination exchanges (`POST /notes/exchange`, issue #17).
+///
+/// An exchange carries the issuer's signature over each edge's standard note
+/// message at its new total: they become the stored notes' signatures, which
+/// redemption needs, so the issuer's to-edge signature is a valid note on its
+/// own. If `POST /notes` accepted it, the to-edge increase would apply before
+/// the exchange is submitted, while it is staged, or after phase 2 cancelled
+/// it, bypassing the two-phase rule. Hence an exchange's timestamp must end in
+/// 995 ms and an ordinary note's must not ([`NoteError::ReservedTimestamp`]).
+pub const EXCHANGE_TS_MS: u64 = 995;
+
+/// Does `timestamp` have the exchange residue ([`EXCHANGE_TS_MS`])?
+pub fn is_exchange_timestamp(timestamp: u64) -> bool {
+    timestamp % 1000 == EXCHANGE_TS_MS
+}
+
+/// The timestamp an exchange can use at `now_ms`: the latest one at or before
+/// `now_ms` that ends in the exchange residue ([`EXCHANGE_TS_MS`]), at most
+/// 999 ms back. If it is not newer than both edges' current timestamps, the
+/// next one is a second later.
+pub fn exchange_timestamp(now_ms: u64) -> u64 {
+    now_ms.saturating_sub((now_ms % 1000 + 1000 - EXCHANGE_TS_MS) % 1000)
+}
+
+/// A timestamp an ordinary note can use at `now_ms`: `now_ms` itself, or one
+/// millisecond earlier when `now_ms` ends in the exchange residue
+/// ([`EXCHANGE_TS_MS`]), which `POST /notes` refuses.
+pub fn ordinary_note_timestamp(now_ms: u64) -> u64 {
+    if is_exchange_timestamp(now_ms) {
+        now_ms - 1
+    } else {
+        now_ms
+    }
+}
+
 /// Error types for note operations
 #[derive(Debug)]
 pub enum NoteError {
@@ -396,8 +432,13 @@ pub enum NoteError {
     /// so no committed-state proof can be generated for it yet.
     NoteNotConfirmed,
     /// A cross-denomination exchange request was malformed (same denominations,
-    /// zero amounts, or it would push an edge below its already-redeemed amount).
+    /// zero amounts, a timestamp that does not end in 995 ms, or it would push
+    /// an edge below its already-redeemed amount).
     InvalidExchange(String),
+    /// The note's timestamp ends in 995 ms, the residue reserved for exchanges
+    /// ([`EXCHANGE_TS_MS`]). An ordinary note may not use it, so an exchange's
+    /// issuer-signed to-edge note can never be applied on its own.
+    ReservedTimestamp,
     /// The exchange was rejected by the recipient's acceptance policy in the
     /// target denomination. Evaluated inside the tracker thread against the
     /// pre-mutation state (finding #8), so a rejection is atomic with the
@@ -930,6 +971,13 @@ impl TrackerStateManager {
     pub fn add_note(&mut self, issuer_pubkey: &PubKey, note: &IouNote) -> Result<(), NoteError> {
         Self::validate_contract_range(note)?;
 
+        // The exchange residue is reserved: an exchange's issuer-signed to-edge
+        // note is a valid note on its own, and must apply only in phase 2
+        // (issue #17).
+        if is_exchange_timestamp(note.timestamp) {
+            return Err(NoteError::ReservedTimestamp);
+        }
+
         // Validate that timestamp is not in the future
         let current_time = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1344,6 +1392,11 @@ impl TrackerStateManager {
     pub fn update_note(&mut self, issuer_pubkey: &PubKey, note: &IouNote) -> Result<(), NoteError> {
         Self::validate_contract_range(note)?;
 
+        // As in `add_note`: the exchange residue is reserved (issue #17).
+        if is_exchange_timestamp(note.timestamp) {
+            return Err(NoteError::ReservedTimestamp);
+        }
+
         // Validate that timestamp is not in the future
         let current_time = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1452,12 +1505,20 @@ impl TrackerStateManager {
     /// parties. The tracker reconstructs the message with the CURRENT totals as
     /// the pre-totals, so a signed exchange held while either edge moved no
     /// longer verifies, and a timestamp older than EXCHANGE_VALIDITY_WINDOW_MS
-    /// is rejected outright. The message is not a valid 80-byte note message,
-    /// so no part of an exchange can be replayed as a standalone note.
+    /// is rejected outright. The exchange message is not a valid 80-byte note
+    /// message, so the two consent signatures cannot be replayed as notes.
     /// `issuer_from_signature` / `issuer_to_signature` are the issuer's
     /// signatures over each edge's standard note message at its new total; they
-    /// become the stored notes' signatures (needed for later redemption).
+    /// become the stored notes' signatures (needed for later redemption), so
+    /// each is also a valid note message on its own (see TIMESTAMP).
     /// All four signatures are verified BEFORE any state changes.
+    ///
+    /// TIMESTAMP: it must end in 995 ms, the exchange residue
+    /// [`EXCHANGE_TS_MS`] (`InvalidExchange` otherwise). `add_note` and
+    /// `update_note` refuse that residue, so the issuer-signed to-edge note
+    /// cannot be applied as an ordinary note by whoever holds it: not before
+    /// the exchange is submitted, not while it is staged, and not after phase 2
+    /// cancels it.
     ///
     /// ATOMICITY (issue #20): the staged record, the decreased from-edge note and
     /// its confirmation record are committed in one fjall batch — they land
@@ -1483,6 +1544,14 @@ impl TrackerStateManager {
             return Err(NoteError::InvalidExchange(
                 "from and to denominations must differ".to_string(),
             ));
+        }
+        // The exchange residue (issue #17): `add_note` refuses it, so the
+        // issuer-signed to-edge note can only be applied by phase 2.
+        if !is_exchange_timestamp(timestamp) {
+            return Err(NoteError::InvalidExchange(format!(
+                "exchange timestamp {} does not end in {} ms (the exchange timestamp residue)",
+                timestamp, EXCHANGE_TS_MS
+            )));
         }
 
         let current_time = std::time::SystemTime::now()
