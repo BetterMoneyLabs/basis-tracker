@@ -403,7 +403,7 @@ New `POST /notes/exchange`:
   "issuer_pubkey": "…", "recipient_pubkey": "…",
   "from_denomination": "token:e853…", "from_new_total": 2500,
   "to_denomination": "erg",           "to_new_total": 100,
-  "timestamp": 1769400000000,
+  "timestamp": 1769400000995,
   "issuer_exchange_signature": "…", "recipient_exchange_signature": "…",
   "issuer_from_signature": "…", "issuer_to_signature": "…"
 }
@@ -425,8 +425,13 @@ Semantics:
   exchange signature; the issuer's signatures over the edges' standard 80-byte
   note messages (`issuer_from_signature`, `issuer_to_signature`) become the
   stored notes' signatures, so the recipient never holds an issuer note
-  signature before the exchange is staged and cannot post the to-edge increase
-  as a standalone note instead of the exchange.
+  signature before the exchange is staged.
+- **The exchange timestamp ends in 995 ms**, and `POST /notes` refuses that
+  residue (issue #17; `specs/ergo/exchange_atomicity.md`). The submit-last
+  flow above is a convention the tracker cannot check, and
+  `issuer_to_signature` is a valid note on its own; the residue is what keeps
+  whoever holds it from posting the to-edge increase as a standalone note
+  instead of the exchange, before, during or after it.
 - Amounts respect the B2 caps in both denominations.
 - **One AVL commit.** Both edges live in the single tracker tree → one `R5`
   publication, one atomic state change. This is the property that made

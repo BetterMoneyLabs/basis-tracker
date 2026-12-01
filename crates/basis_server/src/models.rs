@@ -49,6 +49,7 @@ fn status_to_string(status: basis_store::NoteConfirmationStatus) -> String {
 pub struct CreateNoteRequest {
     pub recipient_pubkey: String,
     pub amount: u64,
+    /// Must not end in 995 ms: that residue is reserved for exchanges (POST /notes/exchange).
     pub timestamp: u64,
     pub signature: String,
     pub issuer_pubkey: String,
@@ -72,12 +73,14 @@ pub struct CreateNoteRequest {
 /// pre- and post-totals ‖ timestamp ‖ tracker NFT id (168 bytes). The tracker
 /// reconstructs it with the CURRENT totals as the pre-totals, so an exchange
 /// signed against a moved edge fails verification, and a timestamp older than
-/// one hour is rejected. The issuer signs and submits last: the recipient
-/// hands over only its exchange signature, so the recipient never holds an
-/// issuer signature it could post as a standalone note before the exchange
-/// lands. `issuer_from_signature` / `issuer_to_signature` are the issuer's
-/// standard 80-byte note messages at the new totals; they become the stored
-/// notes' signatures (needed for later redemption).
+/// one hour is rejected. `issuer_from_signature` / `issuer_to_signature` are
+/// the issuer's signatures over the standard 80-byte note messages at the new
+/// totals; they become the stored notes' signatures (needed for later
+/// redemption), so `issuer_to_signature` is a valid note on its own. The
+/// issuer should still sign and submit last, but nothing depends on it: the
+/// timestamp must end in 995 ms, a residue `POST /notes` refuses, so whoever
+/// holds `issuer_to_signature` cannot post it as a standalone note, before,
+/// during or after the exchange.
 #[derive(Debug, Deserialize)]
 pub struct ExchangeNotesRequest {
     pub issuer_pubkey: String,
@@ -89,7 +92,8 @@ pub struct ExchangeNotesRequest {
     /// Absolute to-edge total after the exchange (must be above the current total).
     pub to_new_total: u64,
     /// New timestamp for both edges; must be newer than both edges' current
-    /// ones and within the one-hour validity window.
+    /// ones, within the one-hour validity window, and end in 995 ms (the
+    /// exchange residue, which POST /notes refuses).
     pub timestamp: u64,
     /// Issuer signature over the domain-separated exchange message (hex, 65 bytes)
     pub issuer_exchange_signature: String,

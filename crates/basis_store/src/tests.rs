@@ -1318,6 +1318,17 @@ mod multi_denomination_tests {
             .as_millis() as u64
     }
 
+    /// An exchange timestamp for now: the latest one ending in 995 ms (the
+    /// exchange residue), inside the validity window.
+    fn exchange_ts() -> u64 {
+        crate::exchange_timestamp(now_ms())
+    }
+
+    /// An ordinary note timestamp for now (never the exchange residue).
+    fn ordinary_now_ms() -> u64 {
+        crate::ordinary_note_timestamp(now_ms())
+    }
+
     /// Sign an exchange the way the N10 protocol expects: both parties sign the
     /// domain-separated exchange message (pre-totals bound to the current edge
     /// state), and the issuer additionally signs each edge's standard note
@@ -1502,7 +1513,7 @@ mod multi_denomination_tests {
         // Exchange 30 ERG for 40 TOKEN_A: from-edge 100 -> 70, to-edge 50 -> 90.
         // ts2 for the follow-up exchange must be newer than ts and both must
         // lie inside the one-hour validity window (N10).
-        let ts = now_ms() - 2000;
+        let ts = exchange_ts() - 2000;
         let (issuer_from, issuer_to, issuer_x, recipient_x) = exchange_sigs(
             &issuer_secret,
             &recipient_secret,
@@ -1613,7 +1624,7 @@ mod multi_denomination_tests {
         // Creditor consent is required: the recipient's exchange signature
         // replaced by an issuer-signed one is rejected and nothing moves.
         // (The first exchange was fully applied above: from-edge 70, to-edge 90.)
-        let ts2 = now_ms() - 1000;
+        let ts2 = exchange_ts() - 1000;
         let (issuer_from2, issuer_to2, issuer_x2, _recipient_x2) = exchange_sigs(
             &issuer_secret,
             &recipient_secret,
@@ -1718,7 +1729,7 @@ mod multi_denomination_tests {
             .unwrap();
 
         // Sign an exchange: from-edge 100 -> 40, to-edge 50 -> 110.
-        let ts = now_ms() - 1000;
+        let ts = exchange_ts() - 1000;
         let (issuer_from, issuer_to, issuer_x, recipient_x) = exchange_sigs(
             &issuer_secret,
             &recipient_secret,
@@ -1771,7 +1782,7 @@ mod multi_denomination_tests {
 
         // Expired exchange: a fresh, otherwise valid exchange signed more than
         // an hour ago is rejected before any signature check.
-        let stale_ts = now_ms() - 2 * 60 * 60 * 1000;
+        let stale_ts = exchange_ts() - 2 * 60 * 60 * 1000;
         let (issuer_from3, issuer_to3, issuer_x3, recipient_x3) = exchange_sigs(
             &issuer_secret,
             &recipient_secret,
@@ -1832,7 +1843,7 @@ mod multi_denomination_tests {
             )
             .unwrap();
 
-        let ts = now_ms();
+        let ts = exchange_ts();
         let sigs = exchange_sigs(
             &issuer_secret,
             &recipient_secret,
@@ -2008,7 +2019,7 @@ mod multi_denomination_tests {
 
         // Leave headroom for a second exchange later in the test (its
         // timestamp must be newer) while staying inside the validity window.
-        let ts = now_ms() - 2000;
+        let ts = exchange_ts() - 2000;
         let (issuer_from, issuer_to, issuer_x, recipient_x) = exchange_sigs(
             &issuer_secret,
             &recipient_secret,
@@ -2175,7 +2186,7 @@ mod multi_denomination_tests {
         let digest_before = manager.get_state().avl_root_digest;
         let confirmations_before = manager.all_confirmations();
 
-        let ts = now_ms();
+        let ts = exchange_ts();
         let (issuer_from, issuer_to, issuer_x, recipient_x) = exchange_sigs(
             &issuer_secret(),
             &recipient_secret(),
@@ -2353,7 +2364,7 @@ mod multi_denomination_tests {
         let digest_before = manager.get_state().avl_root_digest;
         manager.fail_tree_rebuild = true;
 
-        let ts = now_ms();
+        let ts = exchange_ts();
         let (issuer_from, issuer_to, issuer_x, recipient_x) = exchange_sigs(
             &issuer_secret(),
             &recipient_secret(),
@@ -2495,7 +2506,13 @@ mod multi_denomination_tests {
         manager
             .add_note(
                 &issuer,
-                &create_note(&issuer_secret(), &recipient, 80, now_ms(), DenomKey::Erg),
+                &create_note(
+                    &issuer_secret(),
+                    &recipient,
+                    80,
+                    ordinary_now_ms(),
+                    DenomKey::Erg,
+                ),
             )
             .unwrap();
         let digest = manager.get_state().avl_root_digest;
@@ -2549,7 +2566,7 @@ mod multi_denomination_tests {
                     &issuer_secret(),
                     &recipient,
                     60,
-                    now_ms(),
+                    ordinary_now_ms(),
                     DenomKey::Token(TOKEN_A),
                 ),
             )
@@ -2636,7 +2653,7 @@ mod multi_denomination_tests {
 
         // A second exchange for the same pair is rejected while one is staged.
         // (The staged one took the edges to 70 ERG / 90 TOKEN_A.)
-        let ts2 = now_ms() - 1000;
+        let ts2 = exchange_ts() - 1000;
         let issuer_secret = issuer_secret();
         let recipient_secret = recipient_secret();
         let (issuer_from2, issuer_to2, issuer_x2, recipient_x2) = exchange_sigs(
@@ -2734,7 +2751,7 @@ mod multi_denomination_tests {
                     ),
                 )
                 .unwrap();
-            let ts = now_ms();
+            let ts = exchange_ts();
             let (issuer_from, issuer_to, issuer_x, recipient_x) = exchange_sigs(
                 &issuer_secret,
                 &recipient_secret,
@@ -2844,7 +2861,7 @@ mod multi_denomination_tests {
 
         // Stage the exchange: the live from-edge drops to 70 while the
         // committed value stays 100.
-        let ts = now_ms();
+        let ts = exchange_ts();
         let (issuer_from, issuer_to, issuer_x, recipient_x) = exchange_sigs(
             &issuer_secret,
             &recipient_secret,
@@ -2963,5 +2980,305 @@ mod multi_denomination_tests {
         assert!(manager2
             .lookup_note(&issuer, &recipient, &DenomKey::Token(TOKEN_B))
             .is_err());
+    }
+}
+
+/// Exchange timestamp residue (issue #17): an exchange carries the issuer's
+/// signature over the to-edge's new total, a standard note message, so it is a
+/// valid note on its own. Exchanges use timestamps ending in 995 ms
+/// (`EXCHANGE_TS_MS`) and ordinary notes may not, so that note can never be
+/// applied through `add_note` (POST /notes) or `update_note`, whoever holds it.
+#[cfg(test)]
+mod exchange_timestamp_residue_tests {
+    use crate::{DenomKey, IouNote, NoteError, TrackerStateManager};
+    use secp256k1::{Secp256k1, SecretKey};
+
+    const NFT: [u8; 32] = [0x42; 32];
+    const TOKEN_A: [u8; 32] = [0xa5; 32];
+    const ISSUER_SECRET: [u8; 32] = [1u8; 32];
+    const RECIPIENT_SECRET: [u8; 32] = [3u8; 32];
+
+    fn pubkey(secret_key: &[u8; 32]) -> [u8; 33] {
+        let secp = Secp256k1::new();
+        let sk = SecretKey::from_slice(secret_key).expect("valid secret key");
+        secp256k1::PublicKey::from_secret_key(&secp, &sk).serialize()
+    }
+
+    fn now_ms() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64
+    }
+
+    /// A owes C 100 ERG (at 1000) and 50 TOKEN_A (at 1001).
+    fn two_edges() -> (TrackerStateManager, [u8; 33]) {
+        let mut manager = TrackerStateManager::new_with_temp_storage();
+        let issuer = pubkey(&ISSUER_SECRET);
+        let recipient = pubkey(&RECIPIENT_SECRET);
+        for (amount, timestamp, denomination) in [
+            (100, 1000, DenomKey::Erg),
+            (50, 1001, DenomKey::Token(TOKEN_A)),
+        ] {
+            let note = IouNote::create_and_sign(
+                recipient,
+                amount,
+                timestamp,
+                &ISSUER_SECRET,
+                &NFT,
+                denomination,
+            )
+            .unwrap();
+            manager.add_note(&issuer, &note).unwrap();
+        }
+        (manager, issuer)
+    }
+
+    /// The exchange of 30 ERG for 40 TOKEN_A at `ts` (ERG edge 100 -> 70,
+    /// TOKEN_A edge 50 -> 90), signed the N10 way: both parties sign the
+    /// exchange message, and the issuer signs each edge's note message at its
+    /// new total.
+    struct SignedExchange {
+        ts: u64,
+        issuer_from: [u8; 65],
+        issuer_to: [u8; 65],
+        issuer_exchange: [u8; 65],
+        recipient_exchange: [u8; 65],
+    }
+
+    impl SignedExchange {
+        fn at(ts: u64) -> Self {
+            let issuer = pubkey(&ISSUER_SECRET);
+            let recipient = pubkey(&RECIPIENT_SECRET);
+            let sign = |secret: &[u8; 32], msg: &[u8], pk: &[u8; 33]| {
+                crate::schnorr::schnorr_sign(msg, secret, pk).unwrap()
+            };
+            let (erg, tok) = (DenomKey::Erg, DenomKey::Token(TOKEN_A));
+            let msg_from = crate::schnorr::signing_message(&issuer, &recipient, &erg, 70, ts, &NFT);
+            let msg_to = crate::schnorr::signing_message(&issuer, &recipient, &tok, 90, ts, &NFT);
+            let msg_exchange = crate::schnorr::exchange_signing_message(
+                &issuer, &recipient, &erg, 100, 70, &tok, 50, 90, ts, &NFT,
+            );
+            Self {
+                ts,
+                issuer_from: sign(&ISSUER_SECRET, &msg_from, &issuer),
+                issuer_to: sign(&ISSUER_SECRET, &msg_to, &issuer),
+                issuer_exchange: sign(&ISSUER_SECRET, &msg_exchange, &issuer),
+                recipient_exchange: sign(&RECIPIENT_SECRET, &msg_exchange, &recipient),
+            }
+        }
+
+        /// Submit it (POST /notes/exchange).
+        fn submit(&self, manager: &mut TrackerStateManager) -> Result<(), NoteError> {
+            manager.exchange_debt(
+                &pubkey(&ISSUER_SECRET),
+                &pubkey(&RECIPIENT_SECRET),
+                &DenomKey::Erg,
+                70,
+                &DenomKey::Token(TOKEN_A),
+                90,
+                self.ts,
+                &self.issuer_from,
+                &self.issuer_to,
+                &self.issuer_exchange,
+                &self.recipient_exchange,
+                "reserve_box",
+            )
+        }
+
+        /// The note anyone holding the issuer's to-edge signature can submit
+        /// on its own: the to-edge at its new total.
+        fn to_edge_note(&self) -> IouNote {
+            IouNote::new(
+                pubkey(&RECIPIENT_SECRET),
+                90,
+                0,
+                self.ts,
+                self.issuer_to,
+                NFT,
+                DenomKey::Token(TOKEN_A),
+            )
+        }
+    }
+
+    /// (ERG total, TOKEN_A total) of the pair.
+    fn totals(manager: &TrackerStateManager) -> (u64, u64) {
+        let (issuer, recipient) = (pubkey(&ISSUER_SECRET), pubkey(&RECIPIENT_SECRET));
+        (
+            manager
+                .get_total_debt(&issuer, &recipient, &DenomKey::Erg)
+                .unwrap(),
+            manager
+                .get_total_debt(&issuer, &recipient, &DenomKey::Token(TOKEN_A))
+                .unwrap(),
+        )
+    }
+
+    /// Commit the current state in a confirmed tracker box, then run phase 2
+    /// on the staged exchange, observing its from-reserve box as intact or as
+    /// spent. Returns (applied, cancelled).
+    fn commit_and_run_phase_2(
+        manager: &mut TrackerStateManager,
+        reserve_intact: bool,
+    ) -> (usize, usize) {
+        let digest = manager.get_state().avl_root_digest;
+        manager.mark_notes_pending(digest, "tx1", 1).unwrap();
+        manager
+            .confirm_pending_notes(digest, "tracker_box", 5)
+            .unwrap();
+        let key = manager.list_staged_exchanges().unwrap()[0].key;
+        let reserve_r5_digest = reserve_intact.then(|| {
+            manager
+                .reserve_state_digest(&pubkey(&ISSUER_SECRET), &DenomKey::Erg)
+                .try_into()
+                .unwrap()
+        });
+        let processed = manager
+            .process_staged_exchanges(&[crate::ExchangeObservation {
+                key,
+                reserve_r5_digest,
+            }])
+            .unwrap();
+        (processed.applied, processed.cancelled)
+    }
+
+    fn assert_reserved(result: Result<(), NoteError>, what: &str) {
+        assert!(
+            matches!(result, Err(NoteError::ReservedTimestamp)),
+            "{}: {:?}",
+            what,
+            result
+        );
+    }
+
+    #[test]
+    fn an_exchange_timestamp_must_end_in_995_ms() {
+        let (mut manager, _) = two_edges();
+        let digest = manager.get_state().avl_root_digest;
+        let slot = crate::exchange_timestamp(now_ms());
+        // Validly signed exchanges at other residues, in the second before `slot`.
+        let second_before = slot - crate::EXCHANGE_TS_MS - 1000;
+        for ms in [0, 500, 994, 996, 999] {
+            let result = SignedExchange::at(second_before + ms).submit(&mut manager);
+            assert!(
+                matches!(&result, Err(NoteError::InvalidExchange(msg)) if msg.contains("995 ms")),
+                "residue {}: {:?}",
+                ms,
+                result
+            );
+        }
+        // The refused exchanges changed nothing.
+        assert_eq!(manager.get_state().avl_root_digest, digest);
+        assert!(manager
+            .list_pending_exchanges(None, None)
+            .unwrap()
+            .is_empty());
+        assert_eq!(totals(&manager), (100, 50));
+
+        SignedExchange::at(slot).submit(&mut manager).unwrap();
+        assert_eq!(totals(&manager), (70, 50));
+    }
+
+    /// The issuer signed first, so the creditor holds the issuer's to-edge
+    /// signature before the exchange is submitted.
+    #[test]
+    fn an_unsubmitted_exchange_to_edge_note_is_no_ordinary_note() {
+        let (mut manager, issuer) = two_edges();
+        let exchange = SignedExchange::at(crate::exchange_timestamp(now_ms()));
+        let to_note = exchange.to_edge_note();
+        // The to-edge note is a valid note message on its own...
+        assert!(to_note.verify_signature(&issuer).is_ok());
+        // ...but add_note (POST /notes) does not apply it.
+        assert_reserved(manager.add_note(&issuer, &to_note), "add_note");
+        assert_eq!(totals(&manager), (100, 50));
+
+        // The exchange itself still goes through.
+        exchange.submit(&mut manager).unwrap();
+        assert_eq!(totals(&manager), (70, 50));
+    }
+
+    #[test]
+    fn a_staged_exchange_to_edge_note_is_no_ordinary_note() {
+        let (mut manager, issuer) = two_edges();
+        let exchange = SignedExchange::at(crate::exchange_timestamp(now_ms()));
+        exchange.submit(&mut manager).unwrap();
+        let to_note = exchange.to_edge_note();
+        // Neither add_note (POST /notes) nor update_note applies the to-edge
+        // note while the exchange is staged.
+        assert_reserved(manager.add_note(&issuer, &to_note), "add_note");
+        assert_reserved(manager.update_note(&issuer, &to_note), "update_note");
+        assert_eq!(totals(&manager), (70, 50));
+
+        // Phase 2 applies it once the decrease is committed and the reserve is intact.
+        assert_eq!(commit_and_run_phase_2(&mut manager, true), (1, 0));
+        assert_eq!(totals(&manager), (70, 90));
+    }
+
+    #[test]
+    fn a_cancelled_exchange_to_edge_note_is_no_ordinary_note() {
+        let (mut manager, issuer) = two_edges();
+        let exchange = SignedExchange::at(crate::exchange_timestamp(now_ms()));
+        exchange.submit(&mut manager).unwrap();
+        // The from-reserve box was spent while the exchange was staged (for
+        // example by a redemption of the old from-edge total): phase 2 cancels.
+        assert_eq!(commit_and_run_phase_2(&mut manager, false), (0, 1));
+        // The to-edge increase stays unapplied.
+        assert_reserved(
+            manager.add_note(&issuer, &exchange.to_edge_note()),
+            "add_note",
+        );
+        assert_eq!(totals(&manager), (70, 50));
+    }
+
+    #[test]
+    fn an_ordinary_note_may_not_end_in_995_ms() {
+        let mut manager = TrackerStateManager::new_with_temp_storage();
+        let issuer = pubkey(&ISSUER_SECRET);
+        let recipient = pubkey(&[2u8; 32]);
+        let note = |amount: u64, ts: u64| {
+            IouNote::create_and_sign(recipient, amount, ts, &ISSUER_SECRET, &NFT, DenomKey::Erg)
+                .unwrap()
+        };
+        assert_reserved(manager.add_note(&issuer, &note(10, 1995)), "add_note");
+        assert_reserved(manager.update_note(&issuer, &note(10, 1995)), "update_note");
+        for (amount, ts) in [(10, 1994), (20, 1996), (30, 2999)] {
+            manager.add_note(&issuer, &note(amount, ts)).unwrap();
+        }
+        assert_eq!(
+            manager
+                .get_total_debt(&issuer, &recipient, &DenomKey::Erg)
+                .unwrap(),
+            30
+        );
+    }
+
+    #[test]
+    fn exchange_timestamp_is_the_latest_exchange_slot() {
+        for (now, slot) in [
+            (1_700_000_000_995, 1_700_000_000_995),
+            (1_700_000_000_996, 1_700_000_000_995),
+            (1_700_000_001_000, 1_700_000_000_995),
+            (1_700_000_001_994, 1_700_000_000_995),
+            (1_700_000_001_995, 1_700_000_001_995),
+        ] {
+            assert_eq!(crate::exchange_timestamp(now), slot, "now = {}", now);
+            assert!(crate::is_exchange_timestamp(slot));
+        }
+    }
+
+    #[test]
+    fn ordinary_note_timestamp_steps_off_the_exchange_residue() {
+        assert_eq!(
+            crate::ordinary_note_timestamp(1_700_000_000_995),
+            1_700_000_000_994
+        );
+        for now in [
+            1_700_000_000_000,
+            1_700_000_000_994,
+            1_700_000_000_996,
+            1_700_000_000_999,
+        ] {
+            assert_eq!(crate::ordinary_note_timestamp(now), now);
+        }
     }
 }

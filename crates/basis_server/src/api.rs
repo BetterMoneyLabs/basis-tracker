@@ -155,6 +155,11 @@ pub async fn root() -> &'static str {
     "Hello, Basis Tracker API!"
 }
 
+/// The error message for [`NoteError::ReservedTimestamp`]: `POST /notes` with a
+/// timestamp ending in 995 ms, the residue reserved for exchanges.
+const RESERVED_TIMESTAMP_MESSAGE: &str =
+    "Reserved timestamp: timestamps ending in 995 ms are reserved for exchanges (POST /notes/exchange)";
+
 // Create a new IOU note
 #[axum::debug_handler]
 pub async fn create_note(
@@ -398,6 +403,7 @@ pub async fn create_note(
                 NoteError::InsufficientCollateral => "Insufficient collateral".to_string(),
                 NoteError::StorageError(msg) => format!("Storage error: {}", msg),
                 NoteError::UnsupportedOperation => "Operation not supported".to_string(),
+                NoteError::ReservedTimestamp => RESERVED_TIMESTAMP_MESSAGE.to_string(),
                 NoteError::InvalidExchange(msg) => format!("Invalid exchange: {}", msg),
                 NoteError::AcceptancePolicy(msg) => format!("Acceptance policy: {}", msg),
                 NoteError::StaleCommittedDebt { committed, local } => format!(
@@ -918,6 +924,7 @@ pub async fn get_notes_by_issuer(
                 NoteError::InsufficientCollateral => "Insufficient collateral".to_string(),
                 NoteError::StorageError(msg) => format!("Storage error: {}", msg),
                 NoteError::UnsupportedOperation => "Operation not supported".to_string(),
+                NoteError::ReservedTimestamp => RESERVED_TIMESTAMP_MESSAGE.to_string(),
                 NoteError::InvalidExchange(msg) => format!("Invalid exchange: {}", msg),
                 NoteError::AcceptancePolicy(msg) => format!("Acceptance policy: {}", msg),
                 NoteError::StaleCommittedDebt { committed, local } => format!(
@@ -1054,6 +1061,7 @@ pub async fn get_notes_by_recipient(
                 NoteError::InsufficientCollateral => "Insufficient collateral".to_string(),
                 NoteError::StorageError(msg) => format!("Storage error: {}", msg),
                 NoteError::UnsupportedOperation => "Operation not supported".to_string(),
+                NoteError::ReservedTimestamp => RESERVED_TIMESTAMP_MESSAGE.to_string(),
                 NoteError::InvalidExchange(msg) => format!("Invalid exchange: {}", msg),
                 NoteError::AcceptancePolicy(msg) => format!("Acceptance policy: {}", msg),
                 NoteError::StaleCommittedDebt { committed, local } => format!(
@@ -1253,6 +1261,7 @@ pub async fn get_note_by_issuer_and_recipient(
                 NoteError::InsufficientCollateral => "Insufficient collateral".to_string(),
                 NoteError::StorageError(msg) => format!("Storage error: {}", msg),
                 NoteError::UnsupportedOperation => "Operation not supported".to_string(),
+                NoteError::ReservedTimestamp => RESERVED_TIMESTAMP_MESSAGE.to_string(),
                 NoteError::InvalidExchange(msg) => format!("Invalid exchange: {}", msg),
                 NoteError::AcceptancePolicy(msg) => format!("Acceptance policy: {}", msg),
                 NoteError::StaleCommittedDebt { committed, local } => format!(
@@ -1373,6 +1382,7 @@ pub async fn get_all_notes(
                 NoteError::InsufficientCollateral => "Insufficient collateral".to_string(),
                 NoteError::StorageError(msg) => format!("Storage error: {}", msg),
                 NoteError::UnsupportedOperation => "Operation not supported".to_string(),
+                NoteError::ReservedTimestamp => RESERVED_TIMESTAMP_MESSAGE.to_string(),
                 NoteError::InvalidExchange(msg) => format!("Invalid exchange: {}", msg),
                 NoteError::AcceptancePolicy(msg) => format!("Acceptance policy: {}", msg),
                 NoteError::StaleCommittedDebt { committed, local } => format!(

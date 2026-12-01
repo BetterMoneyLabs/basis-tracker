@@ -69,7 +69,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApiResponseEmpty'
         '400':
-          description: Bad request - invalid input parameters (including malformed tracker_nft_id hex or wrong length)
+          description: Bad request - invalid input parameters (including malformed tracker_nft_id hex or wrong length,
+            or a timestamp ending in 995 ms, which is reserved for exchanges)
           content:
             application/json:
               schema:
@@ -123,9 +124,11 @@ paths:
         (issue #15 review N10); the recipient's signature is the creditor
         consent required for a debt decrease (S3 rule). The acceptance policy is
         evaluated in the target denomination against the pre-mutation state,
-        atomically with the mutation. The request fails with 409 when the issuer
-        has zero or multiple tracked reserves in the from denomination. Track
-        progress via GET /exchanges/pending.
+        atomically with the mutation. The timestamp must end in 995 ms, a
+        residue POST /notes refuses, so the issuer's to-edge note signature can
+        never be submitted as an ordinary note. The request fails with 409 when
+        the issuer has zero or multiple tracked reserves in the from
+        denomination. Track progress via GET /exchanges/pending.
       operationId: exchangeNotes
       tags:
         - Notes
@@ -145,7 +148,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApiResponseExchangeNotes'
         '400':
-          description: Invalid request, unserved denomination, missing creditor consent, or acceptance-policy rejection
+          description: Invalid request (including a timestamp that does not end in 995 ms), unserved denomination,
+            missing creditor consent, or acceptance-policy rejection
           content:
             application/json:
               schema:
@@ -1353,9 +1357,12 @@ components:
         edge moved fails verification, and a timestamp older than one hour is
         rejected. issuer_from_signature / issuer_to_signature are the issuer's
         signatures over each edge's standard 80-byte note message at its new
-        total; they become the stored notes' signatures. The issuer signs and
-        submits last, so the recipient never holds an issuer note signature
-        before the exchange is staged.
+        total; they become the stored notes' signatures, so
+        issuer_to_signature is a valid note on its own. The timestamp must end
+        in 995 ms, a residue POST /notes refuses, so whoever holds
+        issuer_to_signature cannot submit it as an ordinary note: not before
+        the exchange is submitted, not while it is staged, and not after phase
+        2 cancels it.
       required:
         - issuer_pubkey
         - recipient_pubkey
@@ -1397,8 +1404,10 @@ components:
           type: integer
           format: uint64
           description: >-
-            New timestamp for both edges (must be newer than both current ones
-            and within the one-hour validity window)
+            New timestamp for both edges (must be newer than both current ones,
+            within the one-hour validity window, and end in 995 ms, the
+            exchange residue, which POST /notes refuses; another residue is
+            refused with 400)
         issuer_exchange_signature:
           type: string
           description: Issuer signature over the domain-separated exchange message (hex, 130 chars)
@@ -1798,7 +1807,8 @@ components:
         timestamp:
           type: integer
           format: uint64
-          description: Unix timestamp when the note was created
+          description: Unix timestamp in milliseconds when the note was created; a timestamp ending in 995 ms
+            is reserved for exchanges (POST /notes/exchange) and refused with 400
           minimum: 0
           example: 1234567890
         signature:
