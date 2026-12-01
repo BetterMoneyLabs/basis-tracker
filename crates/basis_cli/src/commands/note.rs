@@ -286,9 +286,12 @@ pub async fn create_demo_note(amount: u64, output: Option<PathBuf>) -> Result<De
     eprintln!();
 
     // Create signing message: blake2b256(alice_pk || bob_pk) || totalDebt || timestamp
-    let timestamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)?
-        .as_millis() as u64;
+    // (an ordinary note's timestamp may not end in 995 ms, the exchange residue)
+    let timestamp = basis_store::ordinary_note_timestamp(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_millis() as u64,
+    );
 
     let alice_pk_bytes = alice.public_key().serialize();
     let bob_pk_bytes = bob.public_key().serialize();
@@ -400,9 +403,12 @@ pub async fn create_normal_note(
         .ok_or_else(|| anyhow::anyhow!("No current account selected"))?;
 
     let issuer_pubkey = current_account.get_pubkey_hex();
-    let timestamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)?
-        .as_millis() as u64;
+    // An ordinary note's timestamp may not end in 995 ms (the exchange residue).
+    let timestamp = basis_store::ordinary_note_timestamp(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_millis() as u64,
+    );
 
     // Get reserve status before note creation
     progress!("📊 Reserve Status Before Note Creation:");

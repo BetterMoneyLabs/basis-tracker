@@ -1162,9 +1162,12 @@ async fn draw_create_note(app: &mut App) -> Result<()> {
         if let Ok(amount) = amount_str.parse::<u64>() {
             // Create signing message and signature
             let issuer = app.current_account.as_ref().unwrap().pubkey.clone();
-            let timestamp = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)?
-                .as_millis() as u64;
+            // An ordinary note's timestamp may not end in 995 ms (the exchange residue).
+            let timestamp = basis_store::ordinary_note_timestamp(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)?
+                    .as_millis() as u64,
+            );
 
             let issuer_bytes: [u8; 33] = hex::decode(&issuer)?
                 .try_into()
